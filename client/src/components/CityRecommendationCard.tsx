@@ -20,12 +20,7 @@ export default function CityRecommendationCard({
   budget,
   duration,
 }: CityRecommendationCardProps) {
-      console.log("CityRecommendationCard is rendering for", {
-    cityName,
-    userInterests,
-    budget,
-    duration
-  });
+
 
   const { data: recommendation, isLoading, error } = useCityRecommendations({
     cityName,
@@ -34,7 +29,7 @@ export default function CityRecommendationCard({
     duration,
   });
 
-    console.log("AI Recommendation Data", { recommendation, isLoading, error });
+
 
   if (isLoading) {
     return (
@@ -68,7 +63,7 @@ export default function CityRecommendationCard({
           <div className="flex items-center space-x-2 text-orange-700">
             <AlertCircle className="w-5 h-5" />
             <span className="text-sm">
-              AI recommendations temporarily unavailable for {cityName}
+              AI recommendations temporarily unavailable
             </span>
           </div>
         </CardContent>
