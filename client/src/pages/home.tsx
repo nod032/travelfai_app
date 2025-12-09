@@ -1,13 +1,12 @@
-// client/src/pages/home.tsx
-
 import { useState } from "react";
 import { useRecentTrips } from "@/hooks/useRecentTrips";
-import { Loader2, Plane } from "lucide-react";
+import { Plane } from "lucide-react";
 
 import TripRequestForm from "@/components/TripRequestForm";
 import TripPlanDisplay from "@/components/TripPlanDisplay";
-import { LastTripCard } from "@/components/LastTripCard"; 
+import { LastTripCard } from "@/components/LastTripCard";
 import TrendingThemesCarousel from "@/components/TrendingThemesCarousel";
+import CityShowcase from "@/components/CityShowcase"; 
 import { Card } from "@/components/ui/card";
 
 import type { TripRequest, TripResponse } from "@shared/schema";
@@ -46,9 +45,8 @@ export default function Home() {
           </p>
 
           {/* European Cities Showcase */}
-          <div className="travel-grid mt-12">
-            {/* ... your existing city cards ... */}
-          </div>
+          <CityShowcase /> {/* <-- 2. USE THE NEW COMPONENT HERE */}
+
         </section>
 
         {/* Recent Trip or Trending Themes */}

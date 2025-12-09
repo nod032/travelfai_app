@@ -1,6 +1,5 @@
 import { jsPDF } from "jspdf";
 import html2canvas from "html2canvas";
-import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -62,7 +61,7 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
     navigator.clipboard.writeText(shareableUrl).then(() => {
       toast({
         title: "Trip URL Copied!",
-        description: "The trip itinerary URL has been copied to your clipboard. Note: This link is long and contains all trip data directly.",
+        description: "The trip itinerary URL has been copied to your clipboard.",
       });
     }).catch(err => {
       toast({
@@ -73,82 +72,89 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
     });
   };
 
-  const handleExportPdf = () => {
-    const input = document.getElementById("trip-plan-section");
-    if (input) {
-      const images = input.querySelectorAll('img');
-      const promises = Array.from(images).filter(img => !img.complete).map(img => {
-        return new Promise(resolve => {
-          img.onload = img.onerror = resolve;
-        });
-      });
-
-      Promise.all(promises).then(() => {
-        html2canvas(input, {
-          scale: 3,
-          useCORS: true,
-          logging: true,
-          backgroundColor: '#ffffff',
-        }).then((canvas) => {
-          const imgData = canvas.toDataURL("image/png");
-          const pdf = new jsPDF({
-            orientation: "portrait",
-            unit: "pt",
-            format: "a4",
-          });
-
-          const imgProps = pdf.getImageProperties(imgData);
-          const pdfWidth = pdf.internal.pageSize.getWidth();
-          const pdfHeight = (imgProps.height * pdfWidth) / imgProps.width;
-
-          let heightLeft = pdfHeight;
-          let position = 0;
-          const pageHeight = pdf.internal.pageSize.getHeight();
-
-          while (heightLeft > 0) {
-              if (position !== 0) {
-                  pdf.addPage();
-              }
-
-              pdf.saveGraphicsState();
-              pdf.rect(0, 0, pdfWidth, pageHeight);
-              pdf.clip();
-              pdf.addImage(imgData, "PNG", 0, -position, pdfWidth, pdfHeight);
-              pdf.restoreGraphicsState();
-
-              heightLeft -= pageHeight;
-              position += pageHeight;
-          }
-
-          pdf.save(`TravelfAI_Trip_to_${tripResult.tripDays[0].city}.pdf`);
-          toast({
-            title: "PDF Exported!",
-            description: "Your trip itinerary has been downloaded as a PDF.",
-          });
-        }).catch(err => {
-            toast({
-                title: "Export Failed",
-                description: "There was an issue capturing the trip plan for PDF. Please try again.",
-                variant: "destructive",
-            });
-        });
-      });
-    } else {
+  // ====== NEW, IMPROVED PDF EXPORT FUNCTION ======
+  const handleExportPdf = async () => {
+    const tripPlanElement = document.getElementById("trip-plan-section");
+    if (!tripPlanElement) {
       toast({
         title: "Export Failed",
         description: "Could not find the trip plan section to export.",
         variant: "destructive",
       });
+      return;
+    }
+
+    // Get all the individual sections we marked with the new className
+    const sectionsToExport = tripPlanElement.querySelectorAll<HTMLElement>('.pdf-export-section');
+    
+    toast({
+      title: "Generating PDF...",
+      description: "This may take a moment. Please wait.",
+    });
+
+    try {
+      const pdf = new jsPDF({
+        orientation: "portrait",
+        unit: "pt",
+        format: "a4",
+      });
+
+      const pdfWidth = pdf.internal.pageSize.getWidth();
+      const margin = 20; // 20pt margin on each side
+      const contentWidth = pdfWidth - margin * 2;
+      let yPosition = margin; // Start position for the first element
+
+      for (const section of Array.from(sectionsToExport)) {
+        // Create a high-quality canvas for each section
+        const canvas = await html2canvas(section, {
+          scale: 2, // A scale of 2 is usually a good balance of quality and performance
+          useCORS: true,
+          backgroundColor: '#ffffff',
+        });
+
+        const imgData = canvas.toDataURL("image/png");
+        const imgWidth = canvas.width;
+        const imgHeight = canvas.height;
+
+        // Calculate the height of the image in the PDF to maintain aspect ratio
+        const pdfImageHeight = (imgHeight * contentWidth) / imgWidth;
+
+        // Check if the image fits on the current page, if not, add a new page
+        if (yPosition + pdfImageHeight + margin > pdf.internal.pageSize.getHeight()) {
+          pdf.addPage();
+          yPosition = margin; // Reset position to the top of the new page
+        }
+
+        // Add the image to the PDF
+        pdf.addImage(imgData, "PNG", margin, yPosition, contentWidth, pdfImageHeight);
+
+        // Update the yPosition for the next element, adding a small gap
+        yPosition += pdfImageHeight + 15;
+      }
+
+      pdf.save(`TravelfAI_Trip_to_${tripResult.tripDays[0].city}.pdf`);
+
+      toast({
+        title: "PDF Exported!",
+        description: "Your trip itinerary has been downloaded as a PDF.",
+      });
+
+    } catch (err) {
+      console.error("PDF Export Error:", err);
+      toast({
+        title: "Export Failed",
+        description: "An unexpected issue occurred. Please try again.",
+        variant: "destructive",
+      });
     }
   };
 
-  // ====== DEDUPLICATION LOGIC STARTS HERE ======
   const shownCities = new Set<string>();
-  // ==============================================
 
   return (
     <section id="trip-plan-section" className="space-y-6 animate-fade-in">
-      <Card className="shadow-material-2" style={{ backgroundColor: '#ffffff' }}>
+      {/* ====== ADDED CLASSNAME FOR PDF EXPORT ====== */}
+      <Card className="shadow-material-2 pdf-export-section" style={{ backgroundColor: '#ffffff' }}>
         <CardHeader style={{ backgroundColor: '#ffffff' }}>
           <div className="flex items-center justify-between">
             <div className="flex items-center space-x-3">
@@ -196,22 +202,23 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
         if (showRecommendation) shownCities.add(day.city);
 
         return (
-          <div key={day.day} className="space-y-4">
+          // ====== ADDED CLASSNAME FOR PDF EXPORT ======
+          <div key={day.day} className="space-y-4 pdf-export-section">
             {day.transport && index > 0 && (
               <TransportCard transport={day.transport} />
             )}
 
             <Card className="shadow-material-1 overflow-hidden" style={{ backgroundColor: '#ffffff' }}>
               <CardHeader className="text-white"
-                  style={{ background: 'linear-gradient(to right, #6366F1, #8183F7)' }}>
+                style={{ background: 'linear-gradient(to right, #6366F1, #8183F7)' }}>
                 <div className="flex items-center justify-between">
                   <div>
                     <CardTitle className="text-2xl font-playfair">
                       Day {day.day} - {day.city.charAt(0).toUpperCase() + day.city.slice(1)}
                     </CardTitle>
                     <p className="text-primary-foreground/90">
-                          {day.date}
-                      </p>
+                      {day.date}
+                    </p>
                   </div>
                   <img
                     src={getCityImage(day.city)}

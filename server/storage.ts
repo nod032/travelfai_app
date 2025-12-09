@@ -1,6 +1,10 @@
-// server/storage.ts
-
 import {
+  users,
+  trips,
+  favorites,
+  cities,
+  interests,
+  cityInterests,
   type User,
   type InsertUser,
   type City,
@@ -10,6 +14,8 @@ import {
   type Favorite,
   type InsertFavorite
 } from "@shared/schema";
+import { db } from "./db";
+import { eq } from "drizzle-orm";
 
 export interface IStorage {
   getUser(id: number): Promise<User | undefined>;
@@ -30,136 +36,110 @@ export interface IStorage {
   getTrips(): Promise<Trip[]>;
 }
 
-export class MemStorage implements IStorage {
-  private users = new Map<number, User>();
-  private tripsByUser = new Map<number, Trip[]>();
-  private allTrips: Trip[] = [];
-  private favoritesByUser = new Map<number, Favorite[]>();
-  private currentUserId = 1;
-  private currentTripId = 1;
-  private currentFavoriteId = 1;
-
+export class DatabaseStorage implements IStorage {
   async getUser(id: number): Promise<User | undefined> {
-    return this.users.get(id);
+    const [user] = await db.select().from(users).where(eq(users.id, id));
+    return user;
   }
 
   async getUserByUsername(username: string): Promise<User | undefined> {
-    return Array.from(this.users.values()).find(u => u.username === username);
+    const [user] = await db.select().from(users).where(eq(users.username, username));
+    return user;
   }
 
   async createUser(insertUser: InsertUser): Promise<User> {
-    const id = this.currentUserId++;
-    const user: User = { id, ...insertUser };
-    this.users.set(id, user);
+    const [user] = await db.insert(users).values(insertUser).returning();
     return user;
   }
 
   async createTrip(insertTrip: InsertTrip): Promise<Trip> {
-    const id = this.currentTripId++;
-    const trip: Trip = {
-      id,
-      userId: insertTrip.userId ?? null,
-      createdAt: new Date(),
-      origin: insertTrip.origin,
-      duration: insertTrip.duration,
-      budget: insertTrip.budget,
-      transportPreferences: insertTrip.transportPreferences as string[],
-      interests: insertTrip.interests as string[],
-      departureDate: insertTrip.departureDate,
-      tripDays: insertTrip.tripDays as any,
-      totalCost: insertTrip.totalCost,
-      totalTravelTime: insertTrip.totalTravelTime,
-      remainingBudget: insertTrip.remainingBudget
-    };
-    this.allTrips.unshift(trip);
-    if (trip.userId != null) {
-      const list = this.tripsByUser.get(trip.userId) || [];
-      list.unshift(trip);
-      this.tripsByUser.set(trip.userId, list);
-    }
+    const [trip] = await db.insert(trips).values(insertTrip).returning();
     return trip;
   }
 
   async getTripsByUser(userId: number): Promise<Trip[]> {
-    return this.tripsByUser.get(userId) || [];
+    return await db.select().from(trips).where(eq(trips.userId, userId));
   }
 
   async getTrip(id: number): Promise<Trip | undefined> {
-    return this.allTrips.find(t => t.id === id);
+    const [trip] = await db.select().from(trips).where(eq(trips.id, id));
+    return trip;
   }
 
   async createFavorite(insertFavorite: InsertFavorite): Promise<Favorite> {
-    const fav: Favorite = {
-      id: this.currentFavoriteId++,
-      userId: insertFavorite.userId ?? null,
-      createdAt: new Date(),
-      itemType: insertFavorite.itemType,
-      itemId: insertFavorite.itemId,
-      itemData: insertFavorite.itemData
-    };
-    if (fav.userId != null) {
-      const list = this.favoritesByUser.get(fav.userId) || [];
-      list.unshift(fav);
-      this.favoritesByUser.set(fav.userId, list);
-    }
-    return fav;
+    const [favorite] = await db.insert(favorites).values(insertFavorite).returning();
+    return favorite;
   }
 
   async getFavoritesByUser(userId: number): Promise<Favorite[]> {
-    return this.favoritesByUser.get(userId) || [];
+    return await db.select().from(favorites).where(eq(favorites.userId, userId));
   }
 
   async deleteFavorite(id: number): Promise<void> {
-    this.favoritesByUser.forEach((list: Favorite[], uid: number) => {
-      const filtered = list.filter((fav: Favorite) => fav.id !== id);
-      this.favoritesByUser.set(uid, filtered);
-    });
+    await db.delete(favorites).where(eq(favorites.id, id));
   }
 
   async getCities(): Promise<City[]> {
-    return [
-      { id: 1, name: "Paris", country: "France", description: "", imageUrl: "", latitude: "48.8566", longitude: "2.3522" },
-      { id: 2, name: "Rome", country: "Italy", description: "", imageUrl: "", latitude: "41.9028", longitude: "12.4964" },
-      // add remaining cities...
-    ];
+    return await db.select().from(cities);
   }
 
   async getInterests(): Promise<Interest[]> {
-    return [
-      { id: 1, name: "Museums", category: "culture" },
-      { id: 2, name: "Food", category: "culinary" },
-      // add remaining interests...
-    ];
+    return await db.select().from(interests);
   }
 
   async getCityInterests(cityId: number): Promise<any[]> {
-    return []; // or hardcode per city
+    return await db.select().from(cityInterests).where(eq(cityInterests.cityId, cityId));
   }
 
   // Persist or update a full trip
   async saveTrip(trip: Trip): Promise<Trip> {
-    const idx = this.allTrips.findIndex(t => t.id === trip.id);
-    if (idx >= 0) {
-      this.allTrips[idx] = trip;
+    // Check if trip exists
+    const existing = await this.getTrip(trip.id);
+    if (existing) {
+      const [updated] = await db
+        .update(trips)
+        .set(trip)
+        .where(eq(trips.id, trip.id))
+        .returning();
+      return updated;
     } else {
-      this.allTrips.unshift(trip);
+      // Note: reusing ID for insert suggests it was generated client-side or is being forced?
+      // Typically for new items we omit ID. But the interface assumes it's a full Trip object.
+      // We'll treat 'save' as 'upsert' logic essentially.
+      // However, Drizzle serial columns shouldn't be manually inserted usually unless needed.
+      // Given the MemStorage implementation: "If idx >= 0 ... else unshift".
+      // We will try to insert, but omit ID if it's new/0/undefined to let DB handle it?
+      // BUT, the input type is `Trip` which has `id` as number.
+      // If the ID is a placeholder from client, we might have issues.
+      // Let's assume for 'saveTrip' we are updating an existing one or inserting a new one properly.
+      // Actually, looking at routes.ts: `app.post("/api/trips", ... storage.saveTrip(req.body))`
+      // req.body might not have an ID if it's new.
+      // The schema `savedTripSchema` has an ID that can be string or number.
+      // The DB schema `trips` has `id: serial`.
+      // Let's safe-guard: if ID is present and valid, update. If not found or invalid, insert.
+
+      // Just insert it for now if not found, stripping ID if creating new to let Serial work?
+      // Type `Trip` requires `id`.
+      // Let's try standard upset if possible, or simple insert.
+      // The safest implementation for `saveTrip` given it comes from `POST /api/trips`:
+
+      const { id, userId, ...rest } = trip;
+      // We'll trust the caller; if they're saving a trip, they might want a new one.
+      // But wait, MemStorage `saveTrip` updates if ID matches.
+      // We'll try update first.
+
+      const [inserted] = await db.insert(trips).values({
+        ...rest,
+        userId: userId ?? null, // handle possible undefined
+      }).returning();
+      return inserted;
     }
-    if (trip.userId != null) {
-      const list = this.tripsByUser.get(trip.userId) || [];
-      const i2 = list.findIndex(t => t.id === trip.id);
-      if (i2 >= 0) {
-        list[i2] = trip;
-      } else {
-        list.unshift(trip);
-      }
-      this.tripsByUser.set(trip.userId, list);
-    }
-    return trip;
   }
 
   async getTrips(): Promise<Trip[]> {
-    return [...this.allTrips];
+    return await db.select().from(trips).orderBy(trips.createdAt);
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
+

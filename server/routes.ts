@@ -8,7 +8,7 @@ import {
   cityRecommendationRequestSchema,
   type Trip
 } from "@shared/schema";
-import { getCityRecommendations } from "./openai";
+import { getCityRecommendations } from "./genai";
 import fs from "fs/promises";
 import path from "path";
 
@@ -90,29 +90,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/city-recommendations", async (req, res) => {
-    try {
-      const { cityName, userInterests, budget, duration } =
-        cityRecommendationRequestSchema.parse(req.body);
+app.post("/api/city-recommendations", async (req, res) => {
+  console.log("▶ Received /api/city-recommendations:", req.body);
 
-      const recommendations = await getCityRecommendations(
-        cityName,
-        userInterests,
-        budget,
-        duration
-      );
-
-      res.json(recommendations);
-    } catch (error) {
-      console.error("Error getting city recommendations:", error);
-      res.status(400).json({
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to get city recommendations"
-      });
-    }
-  });
+  try {
+    const parsed = cityRecommendationRequestSchema.parse(req.body);
+    const { cityName, userInterests, budget, duration } = parsed;
+    const recommendations = await getCityRecommendations(
+      cityName,
+      userInterests,
+      budget,
+      duration
+    );
+    return res.json(recommendations);
+  } catch (err: any) {
+    console.error("❌ /api/city-recommendations error:", err);
+    // return real error message and Zod issues
+    return res
+      .status(400)
+      .json({ message: err?.message ?? "Unknown error" });
+  }
+});
 
   app.get("/api/city/:cityId/interests", async (req, res) => {
     try {
