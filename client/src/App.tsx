@@ -5,10 +5,13 @@ import { Toaster } from "@/components/ui/toaster"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import NotFound from "@/pages/not-found"
 import Home from "@/pages/home"
-import Favorites from "@/pages/favorites"
+import Favorites from "@/pages/favorites-page"
 import SharedTrip from "@/pages/SharedTrip"
 import SavedTripsPage from "@/pages/saved-trips"
+import AuthPage from "@/pages/auth-page"
 import AppHeader from "@/components/AppHeader"
+import { AuthProvider } from "@/hooks/use-auth"
+import { ProtectedRoute } from "./lib/protected-route"
 
 function Router() {
   return (
@@ -16,8 +19,9 @@ function Router() {
       <AppHeader />
       <Switch>
         <Route path="/" component={Home} />
-        <Route path="/favorites" component={Favorites} />
-        <Route path="/saved-trips" component={SavedTripsPage} />
+        <Route path="/auth" component={AuthPage} />
+        <ProtectedRoute path="/favorites" component={Favorites} />
+        <ProtectedRoute path="/saved-trips" component={SavedTripsPage} />
         <Route path="/shared-trip" component={SharedTrip} />
         <Route component={NotFound} />
       </Switch>
@@ -28,10 +32,12 @@ function Router() {
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <Toaster />
-        <Router />
-      </TooltipProvider>
+      <AuthProvider>
+        <TooltipProvider>
+          <Toaster />
+          <Router />
+        </TooltipProvider>
+      </AuthProvider>
     </QueryClientProvider>
   )
 }

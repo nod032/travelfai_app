@@ -1,7 +1,6 @@
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useFavorites } from "@/hooks/useFavorites";
-import { Clock, Heart, Amphora, Utensils, Building, Moon, ShoppingBag, Trees, BookOpen, Palette } from "lucide-react";
+import { FavoriteButton } from "@/components/FavoriteButton";
+import { Clock, Amphora, Utensils, Building, Moon, ShoppingBag, Trees, BookOpen, Palette } from "lucide-react";
 
 interface ActivityCardProps {
   activity: {
@@ -15,8 +14,6 @@ interface ActivityCardProps {
 }
 
 export default function ActivityCard({ activity, city }: ActivityCardProps) {
-  const { addFavorite, removeFavorite, isFavorite } = useFavorites();
-
   const getCategoryIcon = (category: string) => {
     switch (category.toLowerCase()) {
       case 'museums': return <Amphora className="w-5 h-5" />;
@@ -45,25 +42,12 @@ export default function ActivityCard({ activity, city }: ActivityCardProps) {
     }
   };
 
-  const isInFavorites = isFavorite('activity', activity.id);
-
-  const handleToggleFavorite = () => {
-    if (isInFavorites) {
-      removeFavorite('activity', activity.id);
-    } else {
-      addFavorite('activity', activity.id, {
-        ...activity,
-        city
-      });
-    }
-  };
-
   return (
     <div className="flex items-center space-x-4 p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors duration-200">
       <div className="flex-shrink-0 text-gray-600">
         {getCategoryIcon(activity.category)}
       </div>
-      
+
       <div className="flex-grow">
         <h4 className="font-medium text-gray-900">{activity.name}</h4>
         <p className="text-sm text-gray-600">
@@ -75,15 +59,12 @@ export default function ActivityCard({ activity, city }: ActivityCardProps) {
           </Badge>
         </div>
       </div>
-      
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={handleToggleFavorite}
-        className={`${isInFavorites ? 'text-red-500 hover:text-red-700' : 'text-gray-400 hover:text-red-500'} hover:bg-red-50`}
-      >
-        <Heart className={`w-5 h-5 ${isInFavorites ? 'fill-current' : ''}`} />
-      </Button>
+
+      <FavoriteButton
+        itemType="activity"
+        itemId={activity.id}
+        itemData={{ ...activity, city }}
+      />
     </div>
   );
 }

@@ -117,7 +117,8 @@ export default function TripRequestForm({
       <CardContent>
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {/* Row 1: Cities */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Origin City */}
               <FormField
                 control={form.control}
@@ -137,8 +138,8 @@ export default function TripRequestForm({
                               isCitiesLoading
                                 ? "Loading cities…"
                                 : citiesError
-                                ? "Failed to load"
-                                : "Choose your starting point"
+                                  ? "Failed to load"
+                                  : "Choose your starting point"
                             }
                           />
                         </SelectTrigger>
@@ -156,7 +157,55 @@ export default function TripRequestForm({
                 )}
               />
 
-              {/* Duration */}
+              {/* Destination City (Optional) */}
+              <FormField
+                control={form.control}
+                name="destination"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Destination City (Optional)</FormLabel>
+                    <Select
+                      onValueChange={field.onChange}
+                      value={field.value}
+                      disabled={isCitiesLoading || !!citiesError}
+                    >
+                      <FormControl>
+                        <SelectTrigger>
+                          <SelectValue placeholder="Choose destination (Optional)" />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {sortedCities.map((city: City) => (
+                          <SelectItem key={city.id} value={city.id}>
+                            {city.name}, {city.country}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+
+            {/* Row 2: Trip Details */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {/* Departure Date */}
+              <FormField
+                control={form.control}
+                name="departureDate"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Departure Date</FormLabel>
+                    <FormControl>
+                      <Input type="date" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              {/* Trip Duration */}
               <FormField
                 control={form.control}
                 name="durationDays"
@@ -212,23 +261,6 @@ export default function TripRequestForm({
               />
             </div>
 
-            {/* Departure Date */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <FormField
-                control={form.control}
-                name="departureDate"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Departure Date</FormLabel>
-                    <FormControl>
-                      <Input type="date" {...field} />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
-
             {/* Transport Preferences */}
             <FormField
               control={form.control}
@@ -252,14 +284,14 @@ export default function TripRequestForm({
                                 onCheckedChange={(checked) =>
                                   checked
                                     ? field.onChange([
-                                        ...field.value,
-                                        transport.id
-                                      ])
+                                      ...field.value,
+                                      transport.id
+                                    ])
                                     : field.onChange(
-                                        field.value?.filter(
-                                          (v) => v !== transport.id
-                                        )
+                                      field.value?.filter(
+                                        (v) => v !== transport.id
                                       )
+                                    )
                                 }
                               />
                             </FormControl>
@@ -302,14 +334,14 @@ export default function TripRequestForm({
                                 onCheckedChange={(checked) =>
                                   checked
                                     ? field.onChange([
-                                        ...field.value,
-                                        interest.id
-                                      ])
+                                      ...field.value,
+                                      interest.id
+                                    ])
                                     : field.onChange(
-                                        field.value?.filter(
-                                          (v) => v !== interest.id
-                                        )
+                                      field.value?.filter(
+                                        (v) => v !== interest.id
                                       )
+                                    )
                                 }
                               />
                             </FormControl>

@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCityRecommendations } from "@/hooks/useCityRecommendations";
 import { MapPin, Sparkles, AlertCircle } from "lucide-react";
+import { FavoriteButton } from "@/components/FavoriteButton";
 
 
 interface CityRecommendationCardProps {
@@ -78,11 +79,18 @@ export default function CityRecommendationCard({
   return (
     <Card className="border-blue-200 bg-gradient-to-br from-blue-50/50 to-purple-50/30">
       <CardHeader className="pb-3">
-        <div className="flex items-center space-x-2">
-          <Sparkles className="w-5 h-5 text-blue-500" />
-          <CardTitle className="text-lg text-blue-700">
-            Local Insider Guide for {recommendation.cityName.charAt(0).toUpperCase() + recommendation.cityName.slice(1)}
-          </CardTitle>
+        <div className="flex items-center justify-between w-full">
+          <div className="flex items-center space-x-2">
+            <Sparkles className="w-5 h-5 text-blue-500" />
+            <CardTitle className="text-lg text-blue-700">
+              Local Insider Guide for {recommendation.cityName.charAt(0).toUpperCase() + recommendation.cityName.slice(1)}
+            </CardTitle>
+          </div>
+          <FavoriteButton
+            itemType="city"
+            itemId={recommendation.cityName}
+            itemData={recommendation}
+          />
         </div>
         <p className="text-sm text-muted-foreground mt-1">
           Authentic local recommendations to complement your itinerary

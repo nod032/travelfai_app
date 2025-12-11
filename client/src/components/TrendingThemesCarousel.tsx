@@ -2,7 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TrendingUp, Palette, Utensils, Building, BookOpen, Moon, Trees } from "lucide-react";
 
-export default function TrendingThemesCarousel() {
+interface TrendingThemesCarouselProps {
+  onQuickSearch?: (city: string) => void;
+}
+
+export default function TrendingThemesCarousel({ onQuickSearch }: TrendingThemesCarouselProps) {
   const { data: themes, isLoading } = useQuery({
     queryKey: ["/api/trending-themes"],
   });
@@ -70,7 +74,7 @@ export default function TrendingThemesCarousel() {
       </CardHeader>
       <CardContent>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {themes?.map((theme: any, index: number) => (
+          {(themes as any[])?.map((theme: any, index: number) => (
             <div
               key={theme.name}
               className={`material-card bg-gradient-to-br ${getThemeGradient(index)} rounded-lg p-4 cursor-pointer border`}
@@ -82,8 +86,19 @@ export default function TrendingThemesCarousel() {
                 <h3 className="font-medium text-gray-900">{theme.name}</h3>
               </div>
               <p className="text-sm text-gray-600 mb-3">{theme.example}</p>
-              <div className="text-xs font-medium text-primary">
-                {theme.cities.join(' • ')}
+              <div className="flex flex-wrap gap-1 mt-2">
+                {theme.cities.map((city: string, i: number) => (
+                  <span
+                    key={i}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onQuickSearch?.(city);
+                    }}
+                    className="text-xs font-medium text-primary hover:underline cursor-pointer bg-primary/5 px-1.5 py-0.5 rounded"
+                  >
+                    {city}
+                  </span>
+                ))}
               </div>
             </div>
           ))}

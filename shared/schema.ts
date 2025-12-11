@@ -52,6 +52,8 @@ export const trips = pgTable("trips", {
   totalCost: integer("total_cost").notNull(),
   totalTravelTime: integer("total_travel_time").notNull(),
   remainingBudget: integer("remaining_budget").notNull(),
+  name: text("name"),
+  updatedAt: timestamp("updated_at").defaultNow(),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -61,6 +63,12 @@ export const favorites = pgTable("favorites", {
   itemType: text("item_type").notNull(),
   itemId: text("item_id").notNull(),
   itemData: json("item_data").notNull(),
+});
+
+export const cachedRecommendations = pgTable("cached_recommendations", {
+  id: serial("id").primaryKey(),
+  cacheKey: text("cache_key").notNull().unique(),
+  data: json("data").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -104,6 +112,7 @@ export interface TripDay {
 
 export interface TripRequest {
   origin: string;
+  destination?: string;
   durationDays: number;
   maxBudget: number;
   transportPreference: string[];
@@ -141,6 +150,7 @@ export const cityRecommendationRequestSchema = z.object({
 
 export const tripRequestSchema = z.object({
   origin: z.string().min(1, "Origin city is required"),
+  destination: z.string().optional(),
   durationDays: z.number().min(1).max(30),
   maxBudget: z.number().min(100),
   transportPreference: z
@@ -165,7 +175,6 @@ export const insertTripSchema = createInsertSchema(trips).omit({
 });
 export const insertFavoriteSchema = createInsertSchema(favorites).omit({
   id: true,
-  createdAt: true,
 });
 
 // ---- Type helpers ----

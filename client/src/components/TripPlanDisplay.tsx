@@ -25,7 +25,20 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
     const saved: SavedTrip = saveTrip(tripResult);
 
     try {
-      await apiRequest("POST", "/api/trips", saved);
+      // Merge tripRequest data if available, as database requires these fields
+      const payload = {
+        ...saved,
+        ...(tripRequest ? {
+          origin: tripRequest.origin,
+          duration: tripRequest.durationDays,
+          budget: tripRequest.maxBudget,
+          transportPreferences: tripRequest.transportPreference,
+          interests: tripRequest.interests,
+          departureDate: tripRequest.departureDate,
+        } : {})
+      };
+
+      await apiRequest("POST", "/api/trips", payload);
       toast({
         title: "Trip Saved!",
         description: "Your itinerary is persisted locally and on the server."
@@ -86,7 +99,7 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
 
     // Get all the individual sections we marked with the new className
     const sectionsToExport = tripPlanElement.querySelectorAll<HTMLElement>('.pdf-export-section');
-    
+
     toast({
       title: "Generating PDF...",
       description: "This may take a moment. Please wait.",
@@ -107,9 +120,11 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
       for (const section of Array.from(sectionsToExport)) {
         // Create a high-quality canvas for each section
         const canvas = await html2canvas(section, {
-          scale: 2, // A scale of 2 is usually a good balance of quality and performance
+          scale: 2,
           useCORS: true,
           backgroundColor: '#ffffff',
+          ignoreElements: (element) => element.tagName === 'IFRAME' || element.tagName === 'SCRIPT' || element.tagName === 'STYLE',
+          logging: false,
         });
 
         const imgData = canvas.toDataURL("image/png");
@@ -204,7 +219,7 @@ export default function TripPlanDisplay({ tripResult, tripRequest }: TripPlanDis
         return (
           // ====== ADDED CLASSNAME FOR PDF EXPORT ======
           <div key={day.day} className="space-y-4 pdf-export-section">
-            {day.transport && index > 0 && (
+            {day.transport && (
               <TransportCard transport={day.transport} />
             )}
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import TripPlanDisplay from '@/components/TripPlanDisplay'; 
+import TripPlanDisplay from '@/components/TripPlanDisplay';
+import TravelBuddy from "@/components/TravelBuddy";
 import { TripResponse } from '@shared/schema';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Frown } from 'lucide-react';
@@ -9,13 +10,13 @@ export default function SharedTrip() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    
+
     // Use window.location.search to get the query string directly
-    const queryString = window.location.search; 
+    const queryString = window.location.search;
 
     if (queryString) {
       // URLSearchParams automatically handles the leading '?'
-      const queryParams = new URLSearchParams(queryString); 
+      const queryParams = new URLSearchParams(queryString);
       const encodedData = queryParams.get('data');
 
       if (encodedData) {
@@ -23,7 +24,7 @@ export default function SharedTrip() {
           const decodedData = atob(encodedData);
           const parsedData: TripResponse = JSON.parse(decodedData);
           setTripData(parsedData);
-          setError(null); 
+          setError(null);
         } catch (e) {
           setError("Failed to load trip data. The link might be corrupted or too old.");
         }
@@ -33,7 +34,7 @@ export default function SharedTrip() {
     } else {
       setError("No query parameters found in the URL. Is the URL missing '?data=...'?");
     }
-  }, []); 
+  }, []);
   if (error) {
     return (
       <div className="container mx-auto p-4 flex justify-center items-center h-[calc(100vh-100px)]">
@@ -59,9 +60,9 @@ export default function SharedTrip() {
     return (
       <div className="container mx-auto p-4 flex justify-center items-center h-[calc(100vh-100px)]">
         <Card className="w-full max-w-md text-center">
-            <CardContent className="py-8">
-                <p className="text-lg text-muted-foreground">Loading trip data...</p>
-            </CardContent>
+          <CardContent className="py-8">
+            <p className="text-lg text-muted-foreground">Loading trip data...</p>
+          </CardContent>
         </Card>
       </div>
     );
@@ -70,6 +71,10 @@ export default function SharedTrip() {
   return (
     <div className="container mx-auto p-4">
       <TripPlanDisplay tripResult={tripData} />
+      {/* Travel Buddy RAG Chat */}
+      {tripData.tripDays.length > 0 && (
+        <TravelBuddy cities={Array.from(new Map(tripData.tripDays.map(d => [d.city.toLowerCase(), d.city.charAt(0).toUpperCase() + d.city.slice(1).toLowerCase()])).values())} />
+      )}
     </div>
   );
 }

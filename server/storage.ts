@@ -12,10 +12,18 @@ import {
   type Trip,
   type InsertTrip,
   type Favorite,
-  type InsertFavorite
+  type InsertFavorite,
+  cachedRecommendations,
+  type CityRecommendation
 } from "@shared/schema";
 import { db } from "./db";
 import { eq } from "drizzle-orm";
+
+import session from "express-session";
+import connectPgSimple from "connect-pg-simple";
+import { pool } from "./db";
+
+const PostgresSessionStore = connectPgSimple(session);
 
 export interface IStorage {
   getUser(id: number): Promise<User | undefined>;
@@ -31,12 +39,23 @@ export interface IStorage {
   getInterests(): Promise<Interest[]>;
   getCityInterests(cityId: number): Promise<any[]>;
 
-  // newly added:
   saveTrip(trip: Trip): Promise<Trip>;
   getTrips(): Promise<Trip[]>;
+  getCachedCityRecommendation(key: string): Promise<CityRecommendation | undefined>;
+  cacheCityRecommendation(key: string, data: CityRecommendation): Promise<void>;
+
+  sessionStore: session.Store;
 }
 
 export class DatabaseStorage implements IStorage {
+  sessionStore: session.Store;
+
+  constructor() {
+    this.sessionStore = new PostgresSessionStore({
+      pool,
+      createTableIfMissing: true,
+    });
+  }
   async getUser(id: number): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.id, id));
     return user;
@@ -123,21 +142,69 @@ export class DatabaseStorage implements IStorage {
       // Let's try standard upset if possible, or simple insert.
       // The safest implementation for `saveTrip` given it comes from `POST /api/trips`:
 
-      const { id, userId, ...rest } = trip;
-      // We'll trust the caller; if they're saving a trip, they might want a new one.
-      // But wait, MemStorage `saveTrip` updates if ID matches.
-      // We'll try update first.
+      const { id, userId, name, updatedAt, createdAt, ...rest } = trip as any;
 
-      const [inserted] = await db.insert(trips).values({
-        ...rest,
-        userId: userId ?? null, // handle possible undefined
-      }).returning();
+      const validUpdatedAt = updatedAt ? new Date(updatedAt) : new Date();
+      const validCreatedAt = createdAt ? new Date(createdAt) : new Date();
+
+      // Explicitly pick fields to avoid passing garbage (like "id" string) to DB
+      const tripData = {
+        userId: userId ?? null,
+        origin: rest.origin,
+        duration: rest.duration,
+        budget: rest.budget,
+        transportPreferences: rest.transportPreferences,
+        interests: rest.interests,
+        departureDate: rest.departureDate,
+        tripDays: rest.tripDays,
+        totalCost: rest.totalCost,
+        totalTravelTime: rest.totalTravelTime,
+        remainingBudget: rest.remainingBudget,
+        name: name,
+        updatedAt: validUpdatedAt,
+        createdAt: validCreatedAt
+      };
+
+      // If ID is a number and exists, try to update
+      if (typeof id === 'number' && id > 0) {
+        const existing = await this.getTrip(id);
+        if (existing) {
+          const [updated] = await db
+            .update(trips)
+            .set(tripData)
+            .where(eq(trips.id, id))
+            .returning();
+          return updated;
+        }
+      }
+
+      // Otherwise insert new
+      const [inserted] = await db.insert(trips).values(tripData).returning();
       return inserted;
     }
   }
 
   async getTrips(): Promise<Trip[]> {
     return await db.select().from(trips).orderBy(trips.createdAt);
+  }
+
+  async getCachedCityRecommendation(key: string): Promise<CityRecommendation | undefined> {
+    const [entry] = await db
+      .select()
+      .from(cachedRecommendations)
+      .where(eq(cachedRecommendations.cacheKey, key));
+
+    if (entry) {
+      return entry.data as CityRecommendation;
+    }
+    return undefined;
+  }
+
+  async cacheCityRecommendation(key: string, data: CityRecommendation): Promise<void> {
+    await db.insert(cachedRecommendations).values({
+      cacheKey: key,
+      data: data as any // json field
+    });
   }
 }
 

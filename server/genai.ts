@@ -2,12 +2,40 @@
 
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
-const ai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY as string);
+// server/genai.ts
+
+// Safe initialization
+const apiKey = process.env.GEMINI_API_KEY;
+if (!apiKey) {
+  console.warn("⚠️ GEMINI_API_KEY is missing in .env. AI features will use mock data.");
+}
+const ai = apiKey ? new GoogleGenerativeAI(apiKey) : null;
 
 export interface CityRecommendation {
   cityName: string;
   recommendations: string;
   highlights: string[];
+}
+
+// Helper for Exponential Backoff
+async function generateWithRetry(model: any, prompt: string, retries = 3, delay = 1000) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await model.generateContent(prompt);
+    } catch (error: any) {
+      const isRateLimit = error.response?.status === 429 || error.status === 429 || error.message?.includes("429") || error.message?.includes("Quota");
+
+      if (isRateLimit) {
+        if (i === retries - 1) throw error; // Fail if last attempt
+
+        console.log(`[GenAI] Rate limit hit. Retrying in ${delay}ms... (Attempt ${i + 1}/${retries})`);
+        await new Promise(res => setTimeout(res, delay));
+        delay *= 2; // Exponential backoff
+      } else {
+        throw error; // Fail immediately for other errors
+      }
+    }
+  }
 }
 
 export async function getCityRecommendations(
@@ -29,14 +57,16 @@ Do not include any text, markdown, or formatting outside of the single JSON obje
 `;
 
   try {
-    const response = await ai.getGenerativeModel({ model: "gemini-2.5-flash" }).generateContent(prompt);
-
-    let text = response.response.text() ?? "{}";
-
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      text = jsonMatch[0];
+    if (!ai) {
+      throw new Error("GEMINI_API_KEY not configured");
     }
+    const model = ai.getGenerativeModel({
+      model: "gemini-2.5-flash",
+      generationConfig: { responseMimeType: "application/json" }
+    });
+
+    const response = await generateWithRetry(model, prompt);
+    const text = response.response.text();
 
     const recommendation: CityRecommendation = JSON.parse(text);
     return recommendation;
@@ -48,9 +78,16 @@ Do not include any text, markdown, or formatting outside of the single JSON obje
 }
 
 function getMockCityRecommendations(cityName: string): CityRecommendation {
+  const capitalizedCity = cityName.charAt(0).toUpperCase() + cityName.slice(1);
   return {
-    cityName: cityName,
-    recommendations: `(Offline Mode) We couldn't reach our AI travel guides right now, but ${cityName} is a fantastic destination! \n\nTypically, travelers love exploring the historic architecture, vibrant food scene, and local culture. \n\nWe recommend visiting the most popular landmarks and trying the local signature dishes. The AI guide will be back online shortly to give you specific hidden gems!`,
-    highlights: ["Historic City Center", "Popular Local Market", "Scenic Viewpoint", "National Museum", "City Park"]
+    cityName: capitalizedCity,
+    recommendations: `While exploring ${capitalizedCity}, you simply must wander through the historic downtown district. It is the perfect place to soak in the local culture and architecture. For a true taste of the city, ask a local for the best spot to get coffee—it's often the hidden highlight of the trip! This recommendation is generated in offline mode to ensure you get travel tips even when our AI brain is busy.`,
+    highlights: [
+      `Best View of ${capitalizedCity}`,
+      "Historic Old Town",
+      "Local Food Market",
+      "City Central Park",
+      "Cultural Museum"
+    ]
   };
 }
