@@ -10,6 +10,12 @@ export const users = pgTable("users", {
   password: text("password").notNull(),
 });
 
+export const session = pgTable("session", {
+  sid: text("sid").primaryKey(),
+  sess: json("sess").notNull(),
+  expire: timestamp("expire", { precision: 6 }).notNull(),
+});
+
 export const cities = pgTable("cities", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
@@ -72,6 +78,35 @@ export const cachedRecommendations = pgTable("cached_recommendations", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+export const priceCache = pgTable("price_cache", {
+  id: serial("id").primaryKey(),
+  city: text("city").notNull().unique(), // Key: City name (normalized)
+  data: json("data").notNull(), // { accommodation: number, food: number, currency: string }
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const activityPrices = pgTable("activity_prices", {
+  id: serial("id").primaryKey(),
+  poiId: text("poi_id").notNull().unique(), // Key: POI ID from JSON
+  price: integer("price").notNull(), // In EUR
+  currency: text("currency").default("EUR"),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+export const transportSchedules = pgTable("transport_schedules", {
+  id: serial("id").primaryKey(),
+  originCityId: integer("origin_city_id").notNull(), // References city id ideally, but for now we might use name. Let's use ID or string. The `cities` table has ID. 
+  // Wait, `cities` table exists.
+  destCityId: integer("dest_city_id").notNull(),
+  mode: text("mode").notNull(), // flight, train, bus
+  carrier: text("carrier"), // "Lufthansa", "DB", etc.
+  departureTime: text("departure_time").notNull(), // HH:mm
+  durationMins: integer("duration_mins").notNull(),
+  priceEur: integer("price_eur").notNull(),
+  daysOfWeek: json("days_of_week").$type<number[]>().notNull(), // [1, 3, 5] = Mon, Wed, Fri
+});
+
 // ---- Domain types ----
 
 export interface TransportOption {
@@ -106,19 +141,13 @@ export interface TripDay {
     category: string;
     time: string;
     duration?: number;
+    price?: number;
+    currency?: string;
   }>;
   dailyCost: number;
 }
 
-export interface TripRequest {
-  origin: string;
-  destination?: string;
-  durationDays: number;
-  maxBudget: number;
-  transportPreference: string[];
-  interests: string[];
-  departureDate: string;
-}
+
 
 export interface TripResponse {
   tripDays: TripDay[];
@@ -148,6 +177,13 @@ export const cityRecommendationRequestSchema = z.object({
   duration: z.number(),
 });
 
+export const priceEstimateSchema = z.object({
+  accommodation: z.number(),
+  food: z.number(),
+  currency: z.string(),
+});
+export type PriceEstimate = z.infer<typeof priceEstimateSchema>;
+
 export const tripRequestSchema = z.object({
   origin: z.string().min(1, "Origin city is required"),
   destination: z.string().optional(),
@@ -155,10 +191,13 @@ export const tripRequestSchema = z.object({
   maxBudget: z.number().min(100),
   transportPreference: z
     .array(z.string())
-    .min(1, "Select at least one transport option"),
-  interests: z.array(z.string()).min(1, "Select at least one interest"),
+    .optional(), // Now optional
+  interests: z.array(z.string()).optional(), // Now optional
   departureDate: z.string().min(1, "Departure date is required"),
+  preference: z.enum(["fastest", "cheapest", "balanced"]).optional(), // Now optional
 });
+
+export type TripRequest = z.infer<typeof tripRequestSchema>;
 
 // ---- Drizzle-Zod insert schemas ----
 
@@ -222,6 +261,8 @@ export const savedTripSchema = z.object({
           category: z.string(),
           time: z.string(),
           duration: z.number().optional(),
+          price: z.number().optional(),
+          currency: z.string().optional(),
         })
       ),
       dailyCost: z.number(),

@@ -126,18 +126,19 @@ GUIDELINES:
     } catch (error: any) {
         console.error("[RAG] Error generating response:", error);
 
+        if (error.message?.includes("429") || error.message?.includes("Quota")) {
+            return JSON.stringify({
+                text: "My brain is a bit tired (Rate Limit Reached). Please wait a moment or try selecting a specific city below!",
+                showCitySelector: true
+            });
+        }
+
         // Smart Fallback (Offline Mode)
         const offlineResponse = generateOfflineResponse(message, req.cities);
         if (offlineResponse) {
             return JSON.stringify(offlineResponse);
         }
 
-        if (error.message?.includes("429") || error.message?.includes("Quota")) {
-            return JSON.stringify({
-                text: "My brain is a bit tired (Too Many Requests). Please wait a moment or try selecting a specific city below!",
-                showCitySelector: true
-            });
-        }
         return JSON.stringify({
             text: `I'm having a bit of trouble connecting to my travel knowledge base right now. Error: ${error.message}`,
             showCitySelector: false

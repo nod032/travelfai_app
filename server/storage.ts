@@ -14,10 +14,14 @@ import {
   type Favorite,
   type InsertFavorite,
   cachedRecommendations,
-  type CityRecommendation
+  type CityRecommendation,
+  priceCache,
+  type PriceEstimate,
+  activityPrices,
+  transportSchedules
 } from "@shared/schema";
 import { db } from "./db";
-import { eq } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 
 import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
@@ -43,6 +47,14 @@ export interface IStorage {
   getTrips(): Promise<Trip[]>;
   getCachedCityRecommendation(key: string): Promise<CityRecommendation | undefined>;
   cacheCityRecommendation(key: string, data: CityRecommendation): Promise<void>;
+
+  getPriceCache(city: string): Promise<PriceEstimate | undefined>;
+  setPriceCache(city: string, data: PriceEstimate): Promise<void>;
+
+  getActivityPrices(poiIds: string[]): Promise<Map<string, number>>;
+  saveActivityPrices(prices: { poiId: string, price: number }[]): Promise<void>;
+
+  getTransportNetwork(): Promise<any>;
 
   sessionStore: session.Store;
 }
@@ -122,25 +134,6 @@ export class DatabaseStorage implements IStorage {
         .returning();
       return updated;
     } else {
-      // Note: reusing ID for insert suggests it was generated client-side or is being forced?
-      // Typically for new items we omit ID. But the interface assumes it's a full Trip object.
-      // We'll treat 'save' as 'upsert' logic essentially.
-      // However, Drizzle serial columns shouldn't be manually inserted usually unless needed.
-      // Given the MemStorage implementation: "If idx >= 0 ... else unshift".
-      // We will try to insert, but omit ID if it's new/0/undefined to let DB handle it?
-      // BUT, the input type is `Trip` which has `id` as number.
-      // If the ID is a placeholder from client, we might have issues.
-      // Let's assume for 'saveTrip' we are updating an existing one or inserting a new one properly.
-      // Actually, looking at routes.ts: `app.post("/api/trips", ... storage.saveTrip(req.body))`
-      // req.body might not have an ID if it's new.
-      // The schema `savedTripSchema` has an ID that can be string or number.
-      // The DB schema `trips` has `id: serial`.
-      // Let's safe-guard: if ID is present and valid, update. If not found or invalid, insert.
-
-      // Just insert it for now if not found, stripping ID if creating new to let Serial work?
-      // Type `Trip` requires `id`.
-      // Let's try standard upset if possible, or simple insert.
-      // The safest implementation for `saveTrip` given it comes from `POST /api/trips`:
 
       const { id, userId, name, updatedAt, createdAt, ...rest } = trip as any;
 
@@ -205,6 +198,109 @@ export class DatabaseStorage implements IStorage {
       cacheKey: key,
       data: data as any // json field
     });
+  }
+
+  async getPriceCache(city: string): Promise<PriceEstimate | undefined> {
+    const [entry] = await db
+      .select()
+      .from(priceCache)
+      .where(eq(priceCache.city, city.toLowerCase()));
+
+    if (entry) {
+      return entry.data as PriceEstimate;
+    }
+    return undefined;
+  }
+
+  async setPriceCache(city: string, data: PriceEstimate): Promise<void> {
+    // Upsert logic: if city exists, update; else insert.
+    // Drizzle doesn't have native upsert in all drivers easily, but we can try insert on conflict do update.
+    // Or simple check-then-act since race conditions are rare here.
+
+    // Postgres specific upsert:
+    await db
+      .insert(priceCache)
+      .values({
+        city: city.toLowerCase(),
+        data: data as any,
+        updatedAt: new Date()
+      })
+      .onConflictDoUpdate({
+        target: priceCache.city,
+        set: {
+          data: data as any,
+          updatedAt: new Date()
+        }
+      });
+  }
+
+  async getActivityPrices(poiIds: string[]): Promise<Map<string, number>> {
+    if (poiIds.length === 0) return new Map();
+
+    const results = await db
+      .select()
+      .from(activityPrices)
+      .where(inArray(activityPrices.poiId, poiIds));
+
+    const map = new Map<string, number>();
+    results.forEach(row => {
+      map.set(row.poiId, row.price);
+    });
+    return map;
+  }
+
+  async saveActivityPrices(prices: { poiId: string, price: number }[]): Promise<void> {
+    if (prices.length === 0) return;
+
+    await db.insert(activityPrices)
+      .values(prices.map(p => ({
+        poiId: p.poiId,
+        price: p.price,
+        updatedAt: new Date()
+      })))
+      .onConflictDoUpdate({
+        target: activityPrices.poiId,
+        set: {
+          price: sql`excluded.price`,
+          updatedAt: new Date()
+        }
+      });
+  }
+
+  async getTransportNetwork(): Promise<any> {
+    // 1. Fetch cities for mapping IDs -> Names
+    const allCities = await this.getCities();
+    const cityMap = new Map<number, string>();
+    allCities.forEach(c => cityMap.set(c.id, c.name));
+
+    // 2. Fetch all schedules
+    // In strict production, we wouldn't fetch ALL. But for < 50k rows this is fastest way to build graph.
+    const schedules = await db.select().from(transportSchedules); // need import
+
+    // 3. Format as "Paris→London": [Options]
+    const network: Record<string, any[]> = {};
+
+    for (const s of schedules) {
+      const fromName = cityMap.get(s.originCityId);
+      const toName = cityMap.get(s.destCityId);
+
+      if (!fromName || !toName) continue;
+
+      const key = `${fromName}→${toName}`; // Case sensitive in map, but logic handles normalization
+
+      if (!network[key]) network[key] = [];
+
+      network[key].push({
+        mode: s.mode,
+        carrier: s.carrier,
+        durationHrs: s.durationMins / 60,
+        cost: s.priceEur,
+        departureTime: s.departureTime,
+        daysOfWeek: s.daysOfWeek
+      });
+    }
+
+    return network;
   }
 }
 

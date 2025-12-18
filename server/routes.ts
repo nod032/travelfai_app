@@ -8,11 +8,13 @@ import {
   cityRecommendationRequestSchema,
   type Trip
 } from "@shared/schema";
-import { getCityRecommendations } from "./genai";
+import { getCityRecommendations, getCityCostEstimate, estimateActivityCosts } from "./genai";
 import { getChatResponse } from "./rag";
 import fs from "fs/promises";
 import path from "path";
 import crypto from "crypto";
+import { findOptimalTrip } from "./pathfinding";
+import { generateLegacyTrip } from "./legacy_logic";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/chat", async (req, res) => {
@@ -38,15 +40,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tripRequest = tripRequestSchema.parse(req.body) as TripRequest;
 
       const [transportData, citiesData, trendingThemesData] = await Promise.all([
-        loadJsonFile("transportOptions.json"),
-        loadJsonFile("cities.json"),
+        storage.getTransportNetwork(),
+        storage.getCities(), // Use DB cities
         loadJsonFile("trendingThemes.json")
       ]);
 
       const tripResponse = await generateTripRecommendation(
         tripRequest,
         transportData,
-        citiesData
+        citiesData,
+        trendingThemesData
       );
 
       res.json(tripResponse);
@@ -82,7 +85,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.get("/api/transport", async (req, res) => {
     try {
-      const transportOptions = await loadJsonFile("transportOptions.json");
+      const transportOptions = await storage.getTransportNetwork();
       res.json(transportOptions);
     } catch (error) {
       console.error("Error loading transport options:", error);
@@ -261,163 +264,228 @@ async function loadJsonFile(filename: string) {
 async function generateTripRecommendation(
   request: TripRequest,
   transportData: any,
-  citiesData: any
+  citiesData: any,
+  trendingThemesData: any
 ): Promise<TripResponse> {
-  const { origin, destination, durationDays, maxBudget, transportPreference, interests, departureDate } = request;
+  const { origin, destination, durationDays, maxBudget, transportPreference, interests, departureDate, preference } = request;
 
-  let currentCity = origin;
   let remainingBudget = maxBudget;
   let totalTravelTime = 0;
   const tripDays: TripResponse["tripDays"] = [];
-  const visitedCities = new Set([origin]);
   const visitedActivityIds = new Set<string>();
 
-  // Pacing Heuristics
-  // - Short trip (<= 3 days): Max 2 cities (usually Origin + 1 Destination).
-  // - Medium trip (4-7 days): Max 3 cities.
-  // - Long trip (> 7 days): Max 4-5 cities.
-  const maxCities = durationDays <= 3 ? 2 : (durationDays <= 7 ? 3 : 5);
+  const cityNames = (citiesData as any[]).map(c => c.name);
 
-  // Track days spent in the current city to enforce minimum stays
-  // We assume we are "starting" in origin, but if it's day 1 we treat it as 0 days spent so far if we want to leave immediately.
-  let daysInCurrentCity = 0;
+  // 1. Pathfinding (Dijkstra vs Legacy)
+  let optimalTrip: { path: string[], transports: any[] } | null = null;
 
-  let dayIndex = 1;
+  if (preference) {
+    console.log(`[TripGen] Preference '${preference}' set. Using Dijkstra.`);
+    optimalTrip = findOptimalTrip(
+      origin,
+      destination,
+      cityNames,
+      transportData,
+      durationDays,
+      preference
+    );
+  } else {
+    console.log(`[TripGen] No preference set. Using Legacy Heuristic.`);
+    optimalTrip = await generateLegacyTrip(
+      request,
+      transportData,
+      citiesData,
+      trendingThemesData
+    );
+  }
+
+  if (!optimalTrip) {
+    throw new Error(`Could not find a valid trip route from ${origin} to ${destination || 'anywhere'} matching criteria.`);
+  }
+
+  const { path: cityPath, transports } = optimalTrip;
+
+  // 2. Build Itinerary
   const startDate = new Date(departureDate);
+  let currentCity = origin;
 
-  while (dayIndex <= durationDays) {
+  for (let i = 0; i < cityPath.length; i++) {
+    const dayIndex = i + 1; // 1-based day
+    const city = cityPath[i];
+
+    // Logic: Transports array aligns with edges.
+    // Edge 0 leads to City 0? No.
+    // Path: [StartCity, NextCity, ..., LastCity] ? 
+    // Wait, typical Dijkstra path returns nodes.
+    // My findOptimalPath returns { path: string[], transports: TransportOption[] }
+    // path[0] = StartCity.
+    // path[1] = City at Day 2.
+    // transports[0] = Transport to get from path[0] to path[1].
+
+    // However, Node keys were (City, Day).
+    // My Dijkstra path reconstruction pushes simple city names.
+    // path[0] is StartCity (Day 1).
+    // Loop for Days 1 to TotalDays.
+
+    // If we are at Day 1 (i=0):
+    // We are in path[0].
+
+    // Wait, we need to show ACTIONS for keys.
+    // Standard TripResponse structure: Day X, City Y, Transport (FROM previous to here?)
+
+    // If I am at Day 1: City = path[0]. Transport = null (Start).
+    // If I am at Day 2: City = path[1]. Transport = transports[0] (Edge from path[0] to path[1]). 
+
     const currentDate = new Date(startDate);
-    currentDate.setDate(startDate.getDate() + dayIndex - 1); // fix date calculation
+    currentDate.setDate(startDate.getDate() + (dayIndex - 1));
 
-    let nextCity = currentCity;
-    let transport = null;
+    let transportStep = undefined;
+    if (i > 0) {
+      const prevCity = cityPath[i - 1];
+      const transportOpt = transports[i - 1];
 
-    // Decision Logic: Should we travel today?
-    // 1. We must haven't exceeded maxCities.
-    // 2. We must have stayed 'long enough' in current city (unless it's start node and we want to leave immediately).
-    //    - Heuristic: Stay at least 2 days in a city, unless it's the very first day (Origin) where we might just depart.
-    const minStay = (currentCity.toLowerCase() === origin.toLowerCase() && visitedCities.size === 1) ? 1 : 2;
-    // However, if the user explicitly wants to go to a destination, and we are at origin, we might allow leaving on Day 1.
-    // Let's refine: If Day 1 and we are at origin, we CAN leave. If we are at a 2nd city, stay at least 2 days.
+      // If it's a "stay" edge, we usually don't show it as a travel event in the UI?
+      // Or we can show "Stay in Paris".
+      // Previous logic: "transport" field only if moving between DIFFERENT cities.
 
-    // We can move if:
-    // a) We haven't hit max cities AND we've satisfied minStay (or it's day 1 at origin)
-    // b) OR We MUST reach destination and we are running out of time.
+      if (transportOpt.mode !== 'stay') {
+        const arrivalTime = addHoursToTime(transportOpt.departureTime || "08:00", transportOpt.durationHrs);
 
-    let canMove = (visitedCities.size < maxCities);
-    if (dayIndex === 1 && currentCity.toLowerCase() === origin.toLowerCase()) {
-      // We can always leave origin day 1 if we want
-    } else {
-      if (daysInCurrentCity < 2) canMove = false; // Force at least 2 days stay in subsequent cities
-    }
-
-    // Check strict destination requirement
-    const mustReachDestination = !!destination
-      && currentCity.toLowerCase() !== destination.toLowerCase()
-      && (durationDays - dayIndex <= 1); // If we are close to end, force move
-
-    if (mustReachDestination) canMove = true;
-
-    if (canMove) {
-      const candidateCities = findCandidateCities(
-        currentCity,
-        visitedCities,
-        transportData,
-        transportPreference,
-        remainingBudget,
-        destination,
-        mustReachDestination
-      );
-
-      if (candidateCities.length > 0) {
-        // Score and pick best
-        const bestCity = await scoreCities(candidateCities, interests, destination, transportData);
-        if (bestCity) {
-          // If we decide to move, we consume a day for travel (partially or fully)
-          // But wait, do we ALWAYS move if canMove is true? No, we need a probability or trigger.
-          // Simplification: logic to distribute cities evenly.
-          // If we are at day 1, move.
-          // If we stayed 2 days, move.
-          // Let's use a simple deterministic trigger:
-          // Move if (Day 1 & Origin) OR (DaysInCurrentCity >= 2)
-
-          let shouldMove = false;
-          if (dayIndex === 1 && currentCity.toLowerCase() === origin.toLowerCase()) shouldMove = true;
-          if (daysInCurrentCity >= 2) shouldMove = true;
-          if (mustReachDestination) shouldMove = true;
-
-          if (shouldMove) {
-            nextCity = bestCity.city;
-            transport = bestCity.transport;
+        transportStep = {
+          from: prevCity,
+          to: city,
+          option: {
+            ...transportOpt,
+            arrivalTime: arrivalTime // Add Calculated Arrival Time
           }
-        }
+        };
+        remainingBudget -= transportOpt.cost;
+        totalTravelTime += transportOpt.durationHrs;
       }
     }
 
-    // If we are moving
-    if (transport) {
-      remainingBudget -= transport.cost;
-      totalTravelTime += transport.durationHrs;
-      visitedCities.add(nextCity);
-      daysInCurrentCity = 0; // Reset for new city (will be 1 at end of this day logic if we count travel day as day 1?)
-      // Actually, if we travel today, we arrive today (usually). So subsequent days are in NextCity.
+    // Activities
+    // Heuristic: If we traveled for > 4 hours, less activities.
+    // If we have an arrivalTime, pass it constraint
+    let activityCount = 5;
+    let startTimeConstraint: string | undefined = undefined;
 
-      // Determine activity count based on travel duration
-      let activityCount = 5;
-      if (transport.durationHrs > 4) activityCount = 2; // Half day
-      if (transport.durationHrs > 8) activityCount = 0; // Full travel day
-
-      const activities = activityCount > 0
-        ? await selectActivitiesForCity(nextCity, interests, remainingBudget, visitedActivityIds, activityCount)
-        : [];
-
-      const dailyCost = (transport.cost || 0) + activities.reduce((sum: number, a: { cost?: number }) => sum + (a.cost || 0), 0);
-      remainingBudget -= (dailyCost - transport.cost); // Deduct activity cost
-
-      tripDays.push({
-        day: dayIndex,
-        city: nextCity,
-        date: currentDate.toISOString().split("T")[0],
-        transport: {
-          from: currentCity,
-          to: nextCity,
-          option: transport
-        },
-        activities: activities.map((activity, idx) => ({
-          id: activity.id,
-          name: activity.name,
-          category: activity.category,
-          time: generateTimeSlot(idx),
-          duration: activity.duration || 120
-        })),
-        dailyCost
-      });
-
-      currentCity = nextCity;
-      daysInCurrentCity = 1; // Used up 1 day in this new flow (Travel Day counts as Day 1 in new city or transition)
-    } else {
-      // Stay in current city
-      const activities = await selectActivitiesForCity(currentCity, interests, remainingBudget, visitedActivityIds, 5);
-      const dailyCost = activities.reduce((sum: number, a: { cost?: number }) => sum + (a.cost || 0), 0);
-      remainingBudget -= dailyCost;
-
-      tripDays.push({
-        day: dayIndex,
-        city: currentCity,
-        date: currentDate.toISOString().split("T")[0],
-        activities: activities.map((activity, idx) => ({
-          id: activity.id,
-          name: activity.name,
-          category: activity.category,
-          time: generateTimeSlot(idx),
-          duration: activity.duration || 120
-        })),
-        dailyCost
-      });
-      daysInCurrentCity++;
+    if (transportStep) {
+      if (transportStep.option.durationHrs > 4) activityCount = 2;
+      if (transportStep.option.durationHrs > 8) activityCount = 0;
+      startTimeConstraint = transportStep.option.arrivalTime;
     }
 
-    dayIndex++; // Move to next calendar day
+    const activities = activityCount > 0
+      ? await selectActivitiesForCity(
+        city,
+        interests || [],
+        remainingBudget,
+        visitedActivityIds,
+        activityCount,
+        startTimeConstraint // Pass constraint
+      )
+      : [];
+
+    // AI Cost Estimation Integration
+    // Fetch cost estimate for the city (Cached or AI)
+    let estimate = null;
+    try {
+      estimate = await getCityCostEstimate(city);
+    } catch (e) {
+      console.warn(`Could not get cost estimate for ${city}`, e);
+    }
+
+    // Default Fallbacks if AI fails completely (though genai.ts has fallbacks too)
+    const accommodationCost = estimate?.accommodation || 80;
+    const foodCost = estimate?.food || 40;
+
+    // Living Cost = Accommodation + Food + LocalTransport (approx €10)
+    // Note: If transport.mode is 'stay', we definitely pay accommodation.
+    // If we just arrived (transport step exists), we still pay accommodation for that night.
+    const dailyLivingCost = accommodationCost + foodCost + 10;
+
+    // --- ACTIVITY SCHEDULING & FOOD ---
+    // 1. Separate Nightlife
+    const dayActivities = activities.filter(a => !a.category.toLowerCase().includes("nightlife"));
+    const nightActivities = activities.filter(a => a.category.toLowerCase().includes("nightlife"));
+
+    // 2. Inject Food if missing (heuristic)
+    // If no food activity, let's add a placeholder "Dinner"
+    const hasFood = activities.some(a => a.category.toLowerCase().includes("food") || a.category.toLowerCase().includes("restaurant"));
+    if (!hasFood && dayActivities.length < 3) { // Only add if we have space
+      // We don't have a real POI ID, so we mock one or use a generic one
+      dayActivities.push({
+        id: `dinner-${city}-${dayIndex}`,
+        name: `Local Dinner in ${city}`,
+        category: "Food & Dining",
+        time: "19:00 PM - 21:00 PM",
+        duration: 2,
+        price: 30,
+        currency: "EUR"
+      });
+    }
+
+    // 3. Assign Times
+    // Slots: 10:00, 13:00, 16:00 (Day) | 20:00 (Dinner/Night)
+    const finalActivities: any[] = [];
+
+    // Schedule Day items
+    dayActivities.forEach((act, idx) => {
+      let time = "10:00 AM";
+      if (idx === 1) time = "01:00 PM";
+      if (idx === 2) time = "04:00 PM";
+      if (act.category.includes("Food")) time = "07:00 PM"; // Push food to dinner if generic
+
+      finalActivities.push({
+        ...act,
+        time: `${time} - ${parseInt(time) + 2}:00` // simplified duration
+      });
+    });
+
+    // Schedule Night items
+    nightActivities.forEach((act, idx) => {
+      finalActivities.push({
+        ...act,
+        time: "10:00 PM - 02:00 AM" // Berghain time
+      });
+    });
+
+    // Flatten back for UI
+    const uiActivities = finalActivities.map(a => ({
+      id: a.id,
+      name: a.name,
+      category: a.category,
+      time: a.time,
+      duration: a.duration || 120,
+      price: a.price,
+      currency: a.currency
+    }));
+
+    const activitiesCost = finalActivities.reduce((sum: number, a: { price?: number }) => sum + (a.price || 0), 0);
+    const transportCost = transportStep?.option.cost || 0;
+
+    const dailyTotal = transportCost + activitiesCost + dailyLivingCost;
+
+    // Deduct from remaining budget (transport was already deducted? No, check logic above)
+    // Logic above: remainingBudget -= transportOpt.cost (Line 341)
+    // Logic above: remainingBudget -= (dailyCost - transportCost) (Line 358 - effectively deducts activities)
+
+    // Let's refactor the deduction to be cleaner.
+    // The previous loop logic was a bit scattered.
+    // We already deducted 'transportOpt.cost' inside the "if (i > 0)" block.
+    // We need to deduct (Activities + Living).
+
+    remainingBudget -= (activitiesCost + dailyLivingCost);
+
+    tripDays.push({
+      day: dayIndex,
+      city: city,
+      date: currentDate.toISOString().split("T")[0],
+      transport: transportStep,
+      activities: uiActivities,
+      dailyCost: dailyTotal
+    });
   }
 
   return {
@@ -427,144 +495,21 @@ async function generateTripRecommendation(
     remainingBudget
   };
 }
+// Helper functions findCandidateCities and scoreCities are no longer needed
+// but kept commented out or removed if we want clean code.
+// I will remove them to clean up the file.
 
-// Helper to prioritize short trips
-function findCandidateCities(
-  currentCity: string,
-  visitedCities: Set<string>,
-  transportData: any,
-  transportPreference: string[],
-  remainingBudget: number,
-  destination?: string,
-  mustReachDestination: boolean = false
-) {
-  const candidates: Array<{ city: string; transport: any }> = [];
 
-  for (const [route, options] of Object.entries(transportData)) {
-    const [from, to] = (route as string).split("→");
+function addHoursToTime(timeStr: string, hoursToAdd: number): string {
+  if (!timeStr) return "12:00"; // Fallback
+  const [h, m] = timeStr.split(":").map(Number);
+  const totalMinutes = h * 60 + m + (hoursToAdd * 60);
 
-    if (from.toLowerCase() === currentCity.toLowerCase()) {
-      // If we MUST reach destination, only allow that edge
-      if (mustReachDestination && to.toLowerCase() !== destination?.toLowerCase()) {
-        continue;
-      }
+  // Normalize to 24h
+  let newH = Math.floor(totalMinutes / 60) % 24;
+  const newM = Math.floor(totalMinutes % 60);
 
-      // If we have a destination, allow revisiting it (it might be the target)
-      // Otherwise, avoid loops
-      const isDestination = destination && to.toLowerCase() === destination.toLowerCase();
-      if (!isDestination && visitedCities.has(to.toLowerCase())) {
-        continue;
-      }
-
-      const validOptions = (options as any[]).filter((opt) => {
-        const isPreferred = transportPreference.includes(opt.mode);
-        const isAffordable = opt.cost <= remainingBudget * 0.3;
-
-        // DURATION FILTER
-        // If we MUST reach destination, we are lenient with duration/cost if it's the only way (but here we just filter standardly)
-        // Actually, if mustReachDestination is true, maybe we should relax filters?
-        // For now: Strictly enforce < 5h for "exploration"
-        // If it is the destination, allow up to 12h (e.g. flight/train) provided it's reasonable?
-        // User said: "suggest only nearby cities that takes max 3 hours... maybe 4-5 max"
-        // Let's set a hard limit of 5.5h for general moves.
-        let durationLimit = 5.5;
-        if (mustReachDestination && isDestination) durationLimit = 12; // Allow longer to get HOME/DEST
-
-        return isPreferred && isAffordable && opt.durationHrs <= durationLimit;
-      });
-
-      if (validOptions.length > 0) {
-        // Sort options? cheapest or fastest?
-        // We pick the first one usually, or let scoreCities decide.
-        // Let's pass the best 'valid' option (simplification: shortest duration)
-        const bestOption = validOptions.sort((a, b) => a.durationHrs - b.durationHrs)[0];
-        candidates.push({ city: to.toLowerCase(), transport: bestOption });
-      }
-    }
-  }
-  return candidates;
-}
-
-async function scoreCities(
-  candidateCities: any[],
-  interests: string[],
-  destination?: string,
-  transportData?: any
-) {
-  let bestScore = -Infinity;
-  let bestCity: { city: string; transport: any } | null = null;
-
-  for (const candidate of candidateCities) {
-    try {
-      const poisData = await loadJsonFile(`pois_${candidate.city}.json`);
-      let score = 0;
-      for (const poi of poisData as Array<{ category: string; popularityScore?: number }>) {
-        if (interests.includes(poi.category.toLowerCase())) {
-          score += poi.popularityScore || 1;
-        }
-      }
-
-      // === Heuristic Pathfinding Logic ===
-      // Boost for proximity logic
-      if (candidate.transport) {
-        if (candidate.transport.durationHrs <= 3) score += 50; // Big bonus for <= 3h
-        else if (candidate.transport.durationHrs <= 5) score += 20; // Smaller bonus for <= 5h
-      }
-
-      if (destination) {
-        // 1. If this candidate IS the destination, MASSIVE BOOST
-        if (candidate.city.toLowerCase() === destination.toLowerCase()) {
-          score += 1000;
-        } else if (transportData) {
-          // 2. Lookahead: Does this candidate have a direct connection TO the destination?
-          for (const routeKey of Object.keys(transportData)) {
-            const [from, to] = routeKey.split("→");
-            if (
-              from.toLowerCase() === candidate.city.toLowerCase() &&
-              to.toLowerCase() === destination.toLowerCase()
-            ) {
-              score += 500; // Significant boost for being 1 hop away
-              break;
-            }
-          }
-        }
-      }
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestCity = candidate;
-      }
-    } catch {
-      // ... existing catch logic maintained mostly, but let's simplify for brevity in this tool call if needed
-      // or just ignore if POI load fails, but we should keeping the heuristic part.
-      // Re-implementing catch block loosely to match previous behavior:
-      let score = 0;
-      if (candidate.transport && candidate.transport.durationHrs <= 3) score += 50;
-
-      if (destination) {
-        if (candidate.city.toLowerCase() === destination.toLowerCase()) {
-          score += 1000;
-        } else if (transportData) {
-          for (const routeKey of Object.keys(transportData)) {
-            const [from, to] = routeKey.split("→");
-            if (
-              from.toLowerCase() === candidate.city.toLowerCase() &&
-              to.toLowerCase() === destination.toLowerCase()
-            ) {
-              score += 500;
-              break;
-            }
-          }
-        }
-      }
-      if (score > 0 && score > bestScore) {
-        bestScore = score;
-        bestCity = candidate;
-      }
-    }
-  }
-
-  return bestCity;
+  return `${String(newH).padStart(2, '0')}:${String(newM).padStart(2, '0')}`;
 }
 
 async function selectActivitiesForCity(
@@ -572,7 +517,8 @@ async function selectActivitiesForCity(
   interests: string[],
   budget: number,
   visitedActivityIds: Set<string>,
-  limit: number = 5
+  limit: number = 5,
+  startTimeConstraint?: string // HH:MM
 ) {
   try {
     const poisData = (await loadJsonFile(`pois_${city}.json`)) as Array<{
@@ -590,12 +536,12 @@ async function selectActivitiesForCity(
       )
       .sort((a, b) => (b.popularityScore || 0) - (a.popularityScore || 0));
 
-    // 2. Fallback: If not enough interest-based activities, pick OTHERS that are popular (and unique)
+    // 2. Fallback
     if (relevant.length < limit) {
       const others = poisData
         .filter((poi) =>
           !visitedActivityIds.has(poi.id) &&
-          !relevant.includes(poi) // Avoid duplicates from the first list
+          !relevant.includes(poi)
         )
         .sort((a, b) => (b.popularityScore || 0) - (a.popularityScore || 0));
 
@@ -605,17 +551,68 @@ async function selectActivitiesForCity(
 
     // 3. Slice to limit
     const finalSelection = relevant.slice(0, limit);
-
-    console.log(`[ActivitySelection] City: ${city}, Requested: ${limit}, Found: ${finalSelection.length} (Interests: ${relevant.length >= limit ? 'Satisfied' : 'Fallback used'})`);
-    console.log(`[ActivitySelection] IDs: ${finalSelection.map(p => p.id).join(', ')}`);
-
-    // 4. Mark as visited
     finalSelection.forEach(poi => visitedActivityIds.add(poi.id));
 
-    return finalSelection.map((poi) => ({
-      ...poi,
-      cost: Math.floor(Math.random() * 20) + 10
-    }));
+    // 4. Cost Estimation
+    const poiIds = finalSelection.map(p => p.id);
+    const cachedPrices = await storage.getActivityPrices(poiIds);
+    const missingPois: any[] = [];
+    finalSelection.forEach(p => {
+      if (!cachedPrices.has(p.id)) missingPois.push(p);
+    });
+
+    if (missingPois.length > 0) {
+      const estimates = await estimateActivityCosts(missingPois, city);
+      const toSave: { poiId: string, price: number }[] = [];
+      estimates.forEach((price, id) => {
+        cachedPrices.set(id, price);
+        toSave.push({ poiId: id, price });
+      });
+      await storage.saveActivityPrices(toSave);
+    }
+
+    // 5. Assign Time Slots respecting Constraint
+    // Morning (10:00), Afternoon (14:00), Evening (19:00)
+    // Constraint: If arrival is 15:00, Morning/Afternoon are invalid.
+
+    const startHour = startTimeConstraint ? parseInt(startTimeConstraint.split(":")[0]) : 0;
+
+    return finalSelection.map((poi, idx) => {
+      // Simple slot distribution
+      // 0,1 -> Morning? 2,3 -> Afternoon? 
+      // If startHour > 14 (2pm), skipping Morning/early afternoon.
+
+      let slot = "Morning";
+      let time = "10:00";
+
+      // Dynamic slot assignment based on constraint
+      if (startHour >= 18) {
+        slot = "Evening"; time = "20:00";
+      } else if (startHour >= 14) {
+        // Late arrival: only late afternoon / evening
+        if (idx % 2 === 0) { slot = "Late Afternoon"; time = "16:00"; }
+        else { slot = "Evening"; time = "19:00"; }
+      } else if (startHour >= 11) {
+        // Skip Morning
+        if (idx % 2 === 0) { slot = "Afternoon"; time = "14:00"; }
+        else { slot = "Evening"; time = "19:00"; }
+      } else {
+        // Full Day available
+        if (idx === 0 || idx === 1) { slot = "Morning"; time = "10:00"; }
+        else if (idx === 2 || idx === 3) { slot = "Afternoon"; time = "14:00"; }
+        else { slot = "Evening"; time = "19:00"; }
+      }
+
+      return {
+        id: poi.id,
+        name: poi.name,
+        category: poi.category,
+        time: slot,
+        duration: poi.duration || 2,
+        price: cachedPrices.get(poi.id) || 15,
+        currency: "EUR"
+      };
+    });
   } catch (err) {
     console.error(`[ActivitySelection] Error for ${city}:`, err);
     return [];

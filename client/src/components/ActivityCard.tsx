@@ -9,6 +9,8 @@ interface ActivityCardProps {
     category: string;
     time: string;
     duration?: number;
+    price?: number;
+    currency?: string;
   };
   city: string;
 }
@@ -57,6 +59,11 @@ export default function ActivityCard({ activity, city }: ActivityCardProps) {
           <Badge className={getCategoryColor(activity.category)}>
             {activity.category.charAt(0).toUpperCase() + activity.category.slice(1)}
           </Badge>
+          {activity.price !== undefined && activity.price > 0 && (
+            <Badge variant="outline" className="border-green-600 text-green-700 bg-green-50">
+              €{activity.price}
+            </Badge>
+          )}
         </div>
       </div>
 

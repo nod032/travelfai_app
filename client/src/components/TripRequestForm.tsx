@@ -34,6 +34,12 @@ const TRANSPORT_OPTIONS = [
   { id: "car", label: "Car", icon: "🚗" }
 ];
 
+const PREFERENCE_OPTIONS = [
+  { id: "balanced", label: "Balanced (Recommended)", desc: "Best mix of cost & time" },
+  { id: "fastest", label: "Fastest", desc: "Minimize travel time" },
+  { id: "cheapest", label: "Cheapest", desc: "Minimize cost" }
+];
+
 const INTEREST_OPTIONS = [
   { id: "museums", label: "Museums", icon: "🏛️" },
   { id: "food", label: "Food", icon: "🍽️" },
@@ -75,7 +81,8 @@ export default function TripRequestForm({
       maxBudget: 1500,
       transportPreference: [],
       interests: [],
-      departureDate: new Date().toISOString().split("T")[0]
+      departureDate: new Date().toISOString().split("T")[0],
+      preference: "balanced"
     }
   });
 
@@ -255,6 +262,40 @@ export default function TripRequestForm({
                         }
                       />
                     </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+
+            {/* Row 3: Preferences */}
+            <div className="space-y-4">
+              <FormField
+                control={form.control}
+                name="preference"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Trip Preference</FormLabel>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      {PREFERENCE_OPTIONS.map((option) => (
+                        <div
+                          key={option.id}
+                          className={`
+                            relative flex flex-col p-4 border rounded-lg cursor-pointer transition-all hover:bg-accent
+                            ${field.value === option.id ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-gray-200"}
+                          `}
+                          onClick={() => field.onChange(option.id)}
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="font-medium text-sm">{option.label}</span>
+                            {field.value === option.id && (
+                              <div className="h-2 w-2 rounded-full bg-primary" />
+                            )}
+                          </div>
+                          <span className="text-xs text-muted-foreground">{option.desc}</span>
+                        </div>
+                      ))}
+                    </div>
                     <FormMessage />
                   </FormItem>
                 )}

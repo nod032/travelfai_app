@@ -63,13 +63,13 @@ export default function TransportCard({ transport }: TransportCardProps) {
           <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${getModeColor(transport.option.mode)}`}>
             {getTransportIcon(transport.option.mode)}
           </div>
-          
+
           <div className="flex-grow">
             <div className="flex items-center space-x-2 mb-1">
               <h4 className="font-medium text-gray-900 capitalize">
-                {transport.option.mode === 'flight' ? 'Flight' : 
-                 transport.option.mode === 'train' ? 'High-Speed Train' :
-                 transport.option.mode.charAt(0).toUpperCase() + transport.option.mode.slice(1)}
+                {transport.option.mode === 'flight' ? 'Flight' :
+                  transport.option.mode === 'train' ? 'High-Speed Train' :
+                    transport.option.mode.charAt(0).toUpperCase() + transport.option.mode.slice(1)}
               </h4>
               <Badge className="bg-blue-100 text-blue-800">Recommended</Badge>
             </div>
@@ -79,7 +79,7 @@ export default function TransportCard({ transport }: TransportCardProps) {
             <div className="flex items-center space-x-4 mt-2 text-sm text-gray-500">
               <span className="flex items-center space-x-1">
                 <Clock className="w-4 h-4" />
-                <span>{transport.option.durationHrs}h {Math.round((transport.option.durationHrs % 1) * 60)}min</span>
+                <span>{Math.floor(transport.option.durationHrs)}h {Math.round((transport.option.durationHrs % 1) * 60)}min</span>
               </span>
               <span className="flex items-center space-x-1">
                 <Euro className="w-4 h-4" />
@@ -88,12 +88,14 @@ export default function TransportCard({ transport }: TransportCardProps) {
               {transport.option.departureTime && (
                 <span className="flex items-center space-x-1">
                   <Calendar className="w-4 h-4" />
-                  <span>{transport.option.departureTime}</span>
+                  <span>{transport.option.departureTime}
+                    {transport.option.arrivalTime && ` - ${transport.option.arrivalTime}`}
+                  </span>
                 </span>
               )}
             </div>
           </div>
-          
+
           <Button
             variant="ghost"
             size="sm"
